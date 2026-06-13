@@ -1,0 +1,8 @@
+# No subir datos reales ni secretos
+*.xlsm
+*.xls
+*.pdf
+uploads/
+expedientes_llenados.zip
+.DS_Store
+.env

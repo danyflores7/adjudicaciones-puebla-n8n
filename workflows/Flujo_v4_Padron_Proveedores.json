@@ -1,0 +1,184 @@
+{
+  "name": "Padrón de Proveedores automático — CSF + 32-D (v4)",
+  "nodes": [
+    {
+      "parameters": {
+        "formTitle": "Padrón de proveedores automático (v4)",
+        "formDescription": "Sube las Constancias de Situación Fiscal (.pdf) y opiniones de cumplimiento 32-D (.pdf) de los proveedores. Salida: Excel del padrón con alertas. (INE/comprobantes escaneados no se procesan: son imagen.)",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "Archivos",
+              "fieldType": "file",
+              "multipleFiles": true,
+              "acceptFileTypes": ".pdf",
+              "requiredField": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.2,
+      "position": [
+        0,
+        0
+      ],
+      "id": "7364f19d-92ab-44d1-afaa-442cbc05c16a",
+      "name": "Formulario de carga",
+      "webhookId": "4a9d0c11-2222-4333-9444-555566667777"
+    },
+    {
+      "parameters": {
+        "jsCode": "const out = [];\nfor (const item of $input.all()) {\n  for (const [key, bin] of Object.entries(item.binary || {})) {\n    if (!(((bin.fileName || key) + '').toLowerCase().endsWith('.pdf'))) continue;\n    out.push({ json: { fileName: bin.fileName || key }, binary: { data: bin } });\n  }\n}\nif (!out.length) throw new Error('No se detectaron PDFs');\nreturn out;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "id": "aad5b845-a2af-491f-bbc8-9e18b51bfa98",
+      "name": "Separar PDFs"
+    },
+    {
+      "parameters": {
+        "operation": "pdf",
+        "binaryPropertyName": "data",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1,
+      "position": [
+        440,
+        0
+      ],
+      "id": "0909bd41-e693-4d36-aed1-ef2b7dbae1c3",
+      "name": "Texto de documentos"
+    },
+    {
+      "parameters": {
+        "jsCode": "// ============================================================\n// v4 — PADRÓN DE PROVEEDORES AUTOMÁTICO desde CSF + Opinión 32-D\n// Parser tolerante a texto sin espacios (artefacto de PDFs del SAT)\n// ============================================================\nconst CONFIG_P = {\n  ia: {\n    activa: true,\n    apiKey: 'TU_API_KEY_DEEPSEEK_AQUI',\n    url: 'https://api.deepseek.com/chat/completions',\n    model: 'deepseek-chat',\n  },\n};\n\nconst RX_RFC = /\\b([A-ZÑ&]{3,4}\\d{6}[A-Z0-9]{3})\\b/;\nconst RX_CURP = /\\b([A-Z]{4}\\d{6}[HM][A-Z]{5}[A-Z0-9]\\d)\\b/;\n\n// etiqueta flexible: permite espacios opcionales entre palabras y acentos\nfunction lbl(words) {\n  return words.map(w => w.split('').map(c => {\n    const map = { a: '[aá]', e: '[eé]', i: '[ií]', o: '[oó]', u: '[uú]', A: '[AÁ]', E: '[EÉ]', I: '[IÍ]', O: '[OÓ]', U: '[UÚ]', n: '[nñ]', N: '[NÑ]' };\n    return map[c] || c;\n  }).join('')).join('\\\\s*');\n}\n\nconst CSF_LABELS = {\n  rfc: lbl(['RFC']) + '\\\\s*:',\n  curp: lbl(['CURP']) + '\\\\s*:',\n  razon: lbl(['Denominación', '/', 'Razón', 'Social']) + '\\\\s*:',\n  regimenCap: lbl(['Régimen', 'Capital']) + '\\\\s*:',\n  nombreCom: lbl(['Nombre', 'Comercial']) + '\\\\s*:',\n  nombres: lbl(['Nombre', '\\\\(s\\\\)']) + '\\\\s*:',\n  apPaterno: lbl(['Primer', 'Apellido']) + '\\\\s*:',\n  apMaterno: lbl(['Segundo', 'Apellido']) + '\\\\s*:',\n  inicioOps: lbl(['Fecha', 'inicio', 'de', 'operaciones']) + '\\\\s*:',\n  estatus: lbl(['Estatus', 'en', 'el', 'padrón']) + '\\\\s*:',\n  cp: lbl(['Código', 'Postal']) + '\\\\s*:',\n  tipoVialidad: lbl(['Tipo', 'de', 'Vialidad']) + '\\\\s*:',\n  vialidad: lbl(['Nombre', 'de', 'Vialidad']) + '\\\\s*:',\n  numExt: lbl(['Número', 'Exterior']) + '\\\\s*:',\n  numInt: lbl(['Número', 'Interior']) + '\\\\s*:',\n  colonia: lbl(['Nombre', 'de', 'la', 'Colonia']) + '\\\\s*:',\n  localidad: lbl(['Nombre', 'de', 'la', 'Localidad']) + '\\\\s*:',\n  municipio: lbl(['Nombre', 'del', 'Municipio', 'o', 'Demarcación', 'Territorial']) + '\\\\s*:',\n  entidad: lbl(['Nombre', 'de', 'la', 'Entidad', 'Federativa']) + '\\\\s*:',\n  entreCalle: lbl(['Entre', 'Calle']) + '\\\\s*:',\n  yCalle: lbl(['Y', 'Calle']) + '\\\\s*:',\n  idCIF: lbl(['idCIF']) + '\\\\s*:',\n};\n\nfunction parseCSF(text) {\n  // localizar todas las etiquetas con su posición\n  const hits = [];\n  for (const [key, rx] of Object.entries(CSF_LABELS)) {\n    const re = new RegExp(rx, 'g');\n    let m;\n    while ((m = re.exec(text)) !== null) hits.push({ key, start: m.index, end: m.index + m[0].length });\n  }\n  hits.sort((a, b) => a.start - b.start);\n  const out = {};\n  for (let i = 0; i < hits.length; i++) {\n    const next = hits[i + 1] ? hits[i + 1].start : Math.min(text.length, hits[i].end + 120);\n    let val = text.slice(hits[i].end, next).split('\\n')[0].trim();\n    if (out[hits[i].key] === undefined && val) out[hits[i].key] = val;\n  }\n  // RFC robusto (también del encabezado)\n  const rfcM = (out.rfc || '').match(RX_RFC) || text.match(RX_RFC);\n  out.rfc = rfcM ? rfcM[1] : '';\n  const curpM = text.match(RX_CURP);\n  out.curp = curpM ? curpM[1] : '';\n  out.personalidad = out.rfc.length === 13 ? 'FISICA' : (out.rfc.length === 12 ? 'MORAL' : '');\n  // actividad económica principal (mayor %)\n  let best = null;\n  for (const line of text.split('\\n')) {\n    const m = line.match(/^\\s*\\d{1,2}\\s+(.{8,}?)\\s+(\\d{1,3})\\s+\\d{2}\\/\\d{2}\\/\\d{4}/);\n    if (m && (!best || +m[2] > best.pct)) best = { act: m[1].trim(), pct: +m[2] };\n  }\n  out.actividad = best ? best.act : '';\n  // fecha de emisión\n  const fe = text.match(/A\\s+(\\d{1,2}\\s+DE\\s+[A-ZÁÉÍÓÚ]+\\s+DE\\s+\\d{4})/i);\n  out.fechaEmision = fe ? fe[1] : '';\n  return out;\n}\n\nfunction parseOC(text) {\n  const rfcM = text.match(RX_RFC);\n  const sentido = (text.match(/POSITIVO|NEGATIVO/) || [''])[0];\n  const folio = (text.match(/\\b(\\d{2}[A-Z]{2}\\d{6,})\\b/) || [, ''])[1];\n  const fecha = (text.match(/(\\d{1,2}\\s+de\\s+[a-zá-ú]+\\s+de\\s+\\d{4})/i) || [, ''])[1];\n  return { rfc: rfcM ? rfcM[1] : '', sentido, folio, fecha };\n}\n\nfunction esCSF(t) { return /CONSTANCIA\\s*DE\\s*SITUACI[ÓO]N\\s*FISCAL/i.test(t) || /C[ÉE]DULA\\s*DE\\s*IDENTIFICACI[ÓO]N\\s*FISCAL/i.test(t); }\nfunction esOC(t) { return /Opini[óo]n\\s*del?\\s*cumplimiento/i.test(t); }\n\nfunction buildPadron(textos) { // textos: [{text, fileName}]\n  const csfs = [], ocs = [], otros = [];\n  for (const t of textos) {\n    if (esCSF(t.text)) csfs.push({ ...parseCSF(t.text), archivo: t.fileName });\n    else if (esOC(t.text)) ocs.push(parseOC(t.text));\n    else otros.push(t.fileName || '(sin nombre)');\n  }\n  const ocByRfc = new Map(ocs.map(o => [o.rfc, o]));\n  const rows = csfs.map((c, i) => {\n    const oc = ocByRfc.get(c.rfc);\n    const alertas = [];\n    if (!c.rfc) alertas.push('RFC no detectado — revisar PDF');\n    if (c.estatus && !/ACTIVO/i.test(c.estatus)) alertas.push('Estatus en padrón SAT: ' + c.estatus);\n    if (oc && /NEGATIVO/i.test(oc.sentido)) alertas.push('OPINIÓN 32-D NEGATIVA — no contratar hasta regularizar');\n    if (!oc) alertas.push('Sin opinión 32-D en el lote — solicitarla al proveedor');\n    return {\n      'No.': i + 1,\n      'PERSONALIDAD (FÍSICA/MORAL)': c.personalidad || '',\n      'APELLIDO PATERNO': c.apPaterno || '',\n      'APELLIDO MATERNO': c.apMaterno || '',\n      'NOMBRE(S)': c.nombres || '',\n      'NOMBRE O RAZÓN SOCIAL': c.razon || c.nombreCom || '',\n      'RÉGIMEN CAPITAL': c.regimenCap || '',\n      'NOMBRE COMERCIAL': c.nombreCom || '',\n      'RFC': c.rfc,\n      'CURP': c.curp || '',\n      'idCIF': c.idCIF || '',\n      'ESTATUS PADRÓN SAT': c.estatus || '',\n      'INICIO DE OPERACIONES': c.inicioOps || '',\n      'TIPO DE VIALIDAD': c.tipoVialidad || '',\n      'NOMBRE DE VIALIDAD': c.vialidad || '',\n      'NÚM. EXT.': c.numExt || '',\n      'NÚM. INT.': c.numInt || '',\n      'COLONIA': c.colonia || '',\n      'LOCALIDAD': c.localidad || '',\n      'MUNICIPIO': c.municipio || '',\n      'ENTIDAD': c.entidad || '',\n      'C.P.': c.cp || '',\n      'ENTRE CALLES': [c.entreCalle, c.yCalle].filter(Boolean).join(' y '),\n      'ACTIVIDAD ECONÓMICA PRINCIPAL': c.actividad || '',\n      'FECHA EMISIÓN CSF': c.fechaEmision || '',\n      'OPINIÓN 32-D': oc ? `${oc.sentido} (${oc.fecha}, folio ${oc.folio})` : 'NO PRESENTADA',\n      'ARCHIVO CSF': c.archivo || '',\n      'ALERTAS': alertas.join(' • ') || 'OK',\n    };\n  });\n  return { rows, ocsSueltas: ocs.filter(o => !csfs.some(c => c.rfc === o.rfc)), otros };\n}\n\n// Campos de texto que la IA debe re-espaciar (vienen pegados del PDF del SAT)\nconst CAMPOS_IA = ['NOMBRE O RAZÓN SOCIAL', 'RÉGIMEN CAPITAL', 'NOMBRE COMERCIAL', 'COLONIA', 'LOCALIDAD', 'MUNICIPIO', 'ENTIDAD', 'NOMBRE DE VIALIDAD', 'ENTRE CALLES', 'ACTIVIDAD ECONÓMICA PRINCIPAL', 'INICIO DE OPERACIONES', 'APELLIDO PATERNO', 'APELLIDO MATERNO', 'NOMBRE(S)'];\n\n\n\n// ===== GLUE n8n v4 =====\nconst items = $input.all();\nconst textos = items.filter(i => typeof i.json.text === 'string').map(i => ({ text: i.json.text, fileName: (i.binary && i.binary.data && i.binary.data.fileName) || '' }));\nif (!textos.length) throw new Error('No se recibieron PDFs');\nconst { rows, ocsSueltas, otros } = buildPadron(textos);\nif (!rows.length) throw new Error('Ninguna CSF detectada en el lote (los PDF escaneados/INE no tienen texto extraible)');\nlet errIA = null;\nif (CONFIG_P.ia.activa && CONFIG_P.ia.apiKey) {\n  try {\n    const lote = rows.map((r, i) => { const o = { id: i }; for (const c of CAMPOS_IA) if (r[c]) o[c] = r[c]; return o; });\n    const prompt = 'Los siguientes textos provienen de PDFs del SAT y perdieron los espacios entre palabras. Devuelve EXACTAMENTE el mismo JSON con los mismos campos y valores, pero con los espacios entre palabras restaurados. NO cambies, agregues ni quites palabras ni letras, no corrijas ortografia, conserva mayusculas tal cual; solo inserta espacios. Responde SOLO JSON: {\"items\":[{...}]}. Datos: ' + JSON.stringify(lote);\n    const resp = await this.helpers.httpRequest({ method: 'POST', url: CONFIG_P.ia.url, timeout: 90000,\n      headers: { Authorization: 'Bearer ' + CONFIG_P.ia.apiKey, 'Content-Type': 'application/json' },\n      body: { model: CONFIG_P.ia.model, messages: [{ role: 'user', content: prompt }], response_format: { type: 'json_object' }, temperature: 0 },\n      json: true });\n    const content = typeof resp === 'string' ? JSON.parse(resp).choices[0].message.content : resp.choices[0].message.content;\n    const parsed = JSON.parse(content);\n    for (const it of (parsed.items || [])) {\n      const r = rows[it.id];\n      if (!r) continue;\n      for (const c of CAMPOS_IA) if (it[c]) r[c] = it[c];\n    }\n  } catch (e) { errIA = (e.message || '').slice(0, 120); }\n}\nif (errIA) for (const r of rows) r['ALERTAS'] = (r['ALERTAS'] === 'OK' ? '' : r['ALERTAS'] + ' \\u2022 ') + 'IA no disponible: textos sin re-espaciar (' + errIA + ')';\nfor (const f of otros) rows.push({ 'No.': '', 'ARCHIVO CSF': f, 'ALERTAS': 'Documento no reconocido como CSF u opini\\u00f3n 32-D (probable INE/escaneo sin texto: captura manual)' });\nfor (const o of ocsSueltas) rows.push({ 'No.': '', 'RFC': o.rfc, 'OPINI\\u00d3N 32-D': `${o.sentido} (${o.fecha}, folio ${o.folio})`, 'ALERTAS': 'Opini\\u00f3n 32-D sin CSF correspondiente en el lote' });\nreturn rows.map(r => ({ json: r }));\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        0
+      ],
+      "id": "a32864be-4f70-4527-a22b-56c5e6e88444",
+      "name": "Parser CSF + 32-D + IA"
+    },
+    {
+      "parameters": {
+        "operation": "xlsx",
+        "options": {
+          "fileName": "padron_proveedores.xlsx"
+        }
+      },
+      "type": "n8n-nodes-base.convertToFile",
+      "typeVersion": 1.1,
+      "position": [
+        880,
+        0
+      ],
+      "id": "223570b0-1c14-40c5-baf4-cc276ecd91cd",
+      "name": "Generar Excel padrón"
+    },
+    {
+      "parameters": {
+        "operation": "completion",
+        "respondWith": "returnBinary",
+        "inputDataFieldName": "data",
+        "completionTitle": "Padrón generado",
+        "completionMessage": "La descarga del Excel inicia automáticamente."
+      },
+      "type": "n8n-nodes-base.form",
+      "typeVersion": 1,
+      "position": [
+        1100,
+        0
+      ],
+      "id": "40c20b7c-edc3-4771-9633-5702c2bcca7e",
+      "name": "Entregar Excel",
+      "webhookId": "6f0971be-ec5e-4caa-ac69-a5faaa32d9e2"
+    },
+    {
+      "parameters": {
+        "content": "## v4 — Padrón automático\\nCSF del SAT traen texto embebido (sin OCR). El INE es imagen: NO se procesa (alerta de captura manual).\\nDeepSeek re-espacia los textos pegados del PDF (API key en CONFIG_P — rotarla si se comparte).\\nFail-soft: sin IA, los textos salen pegados pero correctos.",
+        "height": 240,
+        "width": 340,
+        "color": 6
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        600,
+        -300
+      ],
+      "id": "09a06aff-a1c2-4bbe-9eee-005b5b41246f",
+      "name": "Nota v4"
+    }
+  ],
+  "connections": {
+    "Formulario de carga": {
+      "main": [
+        [
+          {
+            "node": "Separar PDFs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Separar PDFs": {
+      "main": [
+        [
+          {
+            "node": "Texto de documentos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Texto de documentos": {
+      "main": [
+        [
+          {
+            "node": "Parser CSF + 32-D + IA",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parser CSF + 32-D + IA": {
+      "main": [
+        [
+          {
+            "node": "Generar Excel padrón",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generar Excel padrón": {
+      "main": [
+        [
+          {
+            "node": "Entregar Excel",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {}
+}

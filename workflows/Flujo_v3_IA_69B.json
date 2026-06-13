@@ -1,0 +1,310 @@
+{
+  "name": "Llenado Maestro + IA + 69-B — Expediente ADJ 2026 (v3)",
+  "nodes": [
+    {
+      "parameters": {
+        "formTitle": "Expediente completo con IA (v3)",
+        "formDescription": "Maestro .xlsm + export SAT (.xlsx) + pólizas (.pdf). Salida: ZIP con expedientes llenados (incluye C45/C46 generados con IA y verificación 69-B) + ALERTAS.txt",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "Archivos",
+              "fieldType": "file",
+              "multipleFiles": true,
+              "acceptFileTypes": ".pdf,.xlsx,.xlsm",
+              "requiredField": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.2,
+      "position": [
+        0,
+        0
+      ],
+      "id": "e18a1575-2674-4f41-96f4-6e08cbbd72df",
+      "name": "Formulario de carga",
+      "webhookId": "7e3a1f20-aaaa-4bbb-8ccc-1234567890ab"
+    },
+    {
+      "parameters": {
+        "jsCode": "const out = [];\nfor (const item of $input.all()) {\n  for (const [key, bin] of Object.entries(item.binary || {})) {\n    const name = ((bin.fileName || key) + '').toLowerCase();\n    let kind = 'otro';\n    if (name.endsWith('.pdf')) kind = 'pdf';\n    else if (name.endsWith('.xlsm')) kind = 'xlsm';\n    else if (name.endsWith('.xlsx') || name.endsWith('.xls')) kind = 'xlsx';\n    if (kind === 'otro') continue;\n    out.push({ json: { fileName: bin.fileName || key, kind }, binary: { data: bin } });\n  }\n}\nif (!out.length) throw new Error('No se detectaron archivos .pdf, .xlsx o .xlsm');\nreturn out;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "id": "adec49fb-24c0-4a87-8fd2-fb8379c4f00c",
+      "name": "Separar archivos"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "18588b04-f32e-4d3c-823c-530117a30fad",
+              "leftValue": "={{ $json.kind }}",
+              "rightValue": "pdf",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        440,
+        -60
+      ],
+      "id": "81497a68-d209-414b-ac22-d9c3bd8614f2",
+      "name": "¿Es PDF?"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "58c144ad-a34d-4a95-9d52-3cf6ee36849a",
+              "leftValue": "={{ $json.kind }}",
+              "rightValue": "xlsm",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        620,
+        80
+      ],
+      "id": "68aae7b7-efdd-4bcc-9ddd-a61e964450a6",
+      "name": "¿Es maestro XLSM?"
+    },
+    {
+      "parameters": {
+        "operation": "pdf",
+        "binaryPropertyName": "data",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1,
+      "position": [
+        660,
+        -180
+      ],
+      "id": "1b88c7a4-3691-48b4-ba49-e32e6d9f002a",
+      "name": "Texto de pólizas (PDF)"
+    },
+    {
+      "parameters": {
+        "operation": "xlsx",
+        "binaryPropertyName": "data",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1,
+      "position": [
+        840,
+        160
+      ],
+      "id": "b6055805-1c5f-4989-8a28-852203edeecb",
+      "name": "Filas del SAT (XLSX)"
+    },
+    {
+      "parameters": {
+        "mode": "append",
+        "numberInputs": 3
+      },
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        1060,
+        0
+      ],
+      "id": "940d5635-96a2-4689-a80c-70340520083a",
+      "name": "Unir ramas"
+    },
+    {
+      "parameters": {
+        "jsCode": "// ============================================================\n// NÚCLEO DEL FLUJO: cruce póliza ↔ CFDI (SAT) + validadores\n// Este mismo código va dentro del nodo Code de n8n.\n// ============================================================\n\n// --- CONFIGURACIÓN PARAMETRIZADA (Apartado H, Ley de Egresos Puebla 2026, SIN IVA) ---\nconst CONFIG = {\n  ejercicio: 2026,\n  umbrales: {\n    adjDirecta: 49088.28,\n    inv3DepEnt: 261804.13,\n    inv3SecAdmon: 1199935.56,\n    concursoInvitacion: 2727126.30,\n  },\n  diasMaxPago: 45,\n  ia: {\n    activa: true,\n    apiKey: 'TU_API_KEY_DEEPSEEK_AQUI',\n    url: 'https://api.deepseek.com/chat/completions',\n    model: 'deepseek-chat',\n  },\n  sat69b: {\n    activa: true,\n    url: 'http://omawww.sat.gob.mx/cifras_sat/Documents/Listado_Completo_69-B.csv',\n  },\n};\n\nconst MESES = { ENE:0, FEB:1, MAR:2, ABR:3, MAY:4, JUN:5, JUL:6, AGO:7, SEP:8, OCT:9, NOV:10, DIC:11 };\nconst RX_UUID = /[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}/g;\n\nfunction parseFechaPoliza(txt) {\n  const m = txt.match(/Fecha:\\s*(\\d{1,2})\\s+([A-ZÁ-Ú]{3})\\.?\\s+(\\d{4})/i);\n  if (!m) return null;\n  const mes = MESES[m[2].toUpperCase().replace('É','E')];\n  if (mes === undefined) return null;\n  return new Date(Date.UTC(+m[3], mes, +m[1]));\n}\n\nfunction parseFechaSAT(v) {\n  if (v == null || v === '') return null;\n  if (typeof v === 'number') return new Date(Date.UTC(1899, 11, 30) + 0 ? 0 : 0); // no usado; serial abajo\n  const d = new Date(String(v).replace(' ', 'T'));\n  return isNaN(d) ? null : d;\n}\n\nfunction excelSerialToDate(n) {\n  return new Date(Math.round((n - 25569) * 86400 * 1000));\n}\n\nfunction toDate(v) {\n  if (v == null || v === '') return null;\n  if (typeof v === 'number') return excelSerialToDate(v);\n  const d = new Date(String(v).replace(' ', 'T'));\n  return isNaN(d) ? null : d;\n}\n\nfunction num(v) {\n  if (v == null || v === '') return 0;\n  const n = parseFloat(String(v).replace(/[$,\\s]/g, ''));\n  return isNaN(n) ? 0 : n;\n}\n\nfunction parsePoliza(text, fileName) {\n  const get = (rx) => { const m = text.match(rx); return m ? m[1].trim() : ''; };\n  return {\n    archivo: fileName || '',\n    poliza: get(/P[ÓO]?[óo]?liza No\\.?\\s*:\\s*(\\S+)/i),\n    fecha: parseFechaPoliza(text),\n    requisicion: get(/Requisici[óo]n No\\.?\\s*:\\s*(\\S+)/i),\n    beneficiario: get(/Nombre:\\s*([^\\n]+)/),\n    referencia: get(/Cheque o Clave:\\s*([^\\n]+)/i),\n    fuenteFin: get(/Fuente financ\\.?\\s*:\\s*([^\\n]+)/i),\n    uuids: [...new Set((text.match(RX_UUID) || []).map(u => u.toUpperCase()))],\n  };\n}\n\nfunction modalidad(subtotal, u) {\n  if (subtotal <= u.adjDirecta) return { n: 4, t: 'Adjudicación directa' };\n  if (subtotal <= u.inv3DepEnt) return { n: 3, t: 'Invitación a cuando menos tres' };\n  if (subtotal <= u.concursoInvitacion) return { n: 2, t: 'Concurso por invitación' };\n  return { n: 1, t: 'Licitación pública' };\n}\n\nfunction normKeys(row) {\n  // tolera variantes de encabezado entre exports SAT (FEBRERO trae 'Periodo','Version' extra)\n  const map = {};\n  for (const [k, v] of Object.entries(row)) map[k.trim().toLowerCase()] = v;\n  const g = (...names) => { for (const n of names) { if (map[n] !== undefined) return map[n]; } return undefined; };\n  return {\n    uuid: String(g('uuid') || '').toUpperCase().trim(),\n    fechaEmision: toDate(g('fecha emision', 'fecha emisión')),\n    rfcEmisor: String(g('rfc emisor') || '').trim().toUpperCase(),\n    razonEmisor: String(g('razon emisor', 'razón emisor') || '').trim(),\n    conceptos: String(g('conceptos') || '').trim(),\n    subTotal: num(g('subtotal', 'sub total')),\n    descuento: num(g('descuento')),\n    iva: num(g('iva trasladado')),\n    ivaRet: num(g('iva retenido')),\n    isrRet: num(g('isr retenido')),\n    total: num(g('total')),\n    estado: String(g('estado') || '').trim(),\n    formaPago: String(g('forma pago') || '').trim(),\n    metodoPago: String(g('metodo pago', 'método pago') || '').trim(),\n    serie: String(g('serie') || '').trim(),\n    folio: String(g('folio') || '').trim(),\n  };\n}\n\nfunction buildReport(satRowsRaw, polizaTexts, config) {\n  const cfg = config || CONFIG;\n  const sat = satRowsRaw.map(normKeys).filter(r => r.uuid);\n  const byUuid = new Map(sat.map(r => [r.uuid, r]));\n\n  // suma mensual por RFC para heurística de fraccionamiento (Art. 16: monto global por adjudicación)\n  const sumByRfc = new Map();\n  for (const r of sat) {\n    const base = r.subTotal - r.descuento;\n    sumByRfc.set(r.rfcEmisor, (sumByRfc.get(r.rfcEmisor) || 0) + base);\n  }\n\n  const polizas = polizaTexts.map(p => parsePoliza(p.text, p.fileName));\n  const rows = [];\n  const uuidsConPoliza = new Set();\n  const polizasPorUuid = new Map();\n  for (const p of polizas) for (const u of p.uuids)\n    polizasPorUuid.set(u, (polizasPorUuid.get(u) || 0) + 1);\n\n  for (const p of polizas) {\n    if (!p.uuids.length) {\n      rows.push({ 'PÓLIZA': p.poliza, 'ARCHIVO': p.archivo, 'ALERTAS': 'Póliza sin UUID detectable — revisar PDF' });\n      continue;\n    }\n    for (const uuid of p.uuids) {\n      const f = byUuid.get(uuid);\n      const alertas = [];\n      if (!f) {\n        rows.push({ 'PÓLIZA': p.poliza, 'ARCHIVO': p.archivo, 'UUID': uuid, 'BENEFICIARIO': p.beneficiario,\n          'FECHA PAGO': p.fecha ? p.fecha.toISOString().slice(0,10) : '',\n          'ALERTAS': 'UUID de la póliza NO está en el export del SAT — falta factura o export incompleto' });\n        continue;\n      }\n      uuidsConPoliza.add(uuid);\n      const base = f.subTotal - f.descuento;\n      const mod = modalidad(base, cfg.umbrales);\n\n      if (/cancel/i.test(f.estado)) alertas.push('CFDI CANCELADO ante el SAT');\n      if (p.fecha && f.fechaEmision) {\n        const dias = Math.round((p.fecha - f.fechaEmision) / 86400000);\n        if (dias < 0) alertas.push(`Pago ${-dias} día(s) ANTES de la emisión de la factura`);\n        else if (dias > cfg.diasMaxPago) alertas.push(`Pago a ${dias} días de la factura (máx ${cfg.diasMaxPago})`);\n      }\n      if (mod.n !== 4) alertas.push(`Monto excede adjudicación directa → ${mod.t}`);\n      const sumRfc = sumByRfc.get(f.rfcEmisor) || 0;\n      if (base <= cfg.umbrales.adjDirecta && sumRfc > cfg.umbrales.adjDirecta)\n        alertas.push(`Posible FRACCIONAMIENTO: suma mensual del proveedor $${sumRfc.toFixed(2)} > umbral AD`);\n      if (Math.abs((base + f.iva - f.isrRet - f.ivaRet) - f.total) > 0.05)\n        alertas.push('Aritmética del CFDI no cuadra (subtotal+IVA−retenciones ≠ total)');\n      if (f.metodoPago.startsWith('PPD') ) alertas.push('Método PPD: verificar complemento de pago');\n      if ((polizasPorUuid.get(uuid) || 0) > 1) alertas.push(`UUID referenciado en ${polizasPorUuid.get(uuid)} pólizas — verificar pago duplicado o parcialidades`);\n\n      rows.push({\n        'PÓLIZA': p.poliza,\n        'FECHA PAGO (Datos C106)': p.fecha ? p.fecha.toISOString().slice(0,10) : '',\n        'BENEFICIARIO (póliza)': p.beneficiario,\n        'PROVEEDOR (SAT)': f.razonEmisor,\n        'RFC (Datos B72)': f.rfcEmisor,\n        'FÍSICA(1)/MORAL(2) (Datos B57)': f.rfcEmisor.length === 13 ? 1 : 2,\n        'UUID (Datos C111)': uuid,\n        'FECHA FACTURA (Datos C110)': f.fechaEmision ? f.fechaEmision.toISOString().slice(0,10) : '',\n        'CONCEPTO (Datos C44)': f.conceptos,\n        'IMPORTE (Datos B62)': +base.toFixed(2),\n        'IVA (Datos B63)': +f.iva.toFixed(2),\n        'ISR RET (Datos C65)': +f.isrRet.toFixed(2),\n        'NETO (Datos B66)': +f.total.toFixed(2),\n        'REFERENCIA PAGO (Datos C114)': p.referencia,\n        'FUENTE FINANCIAMIENTO': p.fuenteFin,\n        'REQUISICIÓN': p.requisicion,\n        'SERIE-FOLIO': [f.serie, f.folio].filter(Boolean).join('-'),\n        'MODALIDAD SUGERIDA (Datos C43)': `${mod.n} - ${mod.t}`,\n        'REQUIERE ANEXO 1': (f.isrRet > 0 || f.conceptos.split('|').length > 2) ? 'SÍ' : 'NO',\n        'ALERTAS': alertas.join(' • ') || 'OK',\n      });\n    }\n  }\n\n  // CFDIs del export sin póliza (recibidos pero sin pago registrado en el lote)\n  const sinPoliza = sat.filter(r => !uuidsConPoliza.has(r.uuid));\n  return { rows, sinPoliza, polizas };\n}\n\n\n\n// ============================================================\n// LLENADO DE LA HOJA \"Datos\" DE UN .XLSM PRESERVANDO MACROS\n// ZIP read/write en JS puro + zlib (builtin). Sin dependencias.\n// ============================================================\nconst zlib = require('zlib');\n\n// ---------- CRC32 ----------\nconst CRC_TABLE = (() => {\n  const t = new Int32Array(256);\n  for (let n = 0; n < 256; n++) {\n    let c = n;\n    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);\n    t[n] = c;\n  }\n  return t;\n})();\nfunction crc32(buf) {\n  let c = -1;\n  for (let i = 0; i < buf.length; i++) c = CRC_TABLE[(c ^ buf[i]) & 0xFF] ^ (c >>> 8);\n  return (c ^ -1) >>> 0;\n}\n\n// ---------- ZIP reader ----------\nfunction zipRead(buf) {\n  // EOCD\n  let eocd = -1;\n  for (let i = buf.length - 22; i >= Math.max(0, buf.length - 22 - 65536); i--) {\n    if (buf.readUInt32LE(i) === 0x06054b50) { eocd = i; break; }\n  }\n  if (eocd < 0) throw new Error('ZIP inválido (sin EOCD)');\n  const count = buf.readUInt16LE(eocd + 10);\n  let off = buf.readUInt32LE(eocd + 16);\n  const entries = [];\n  for (let i = 0; i < count; i++) {\n    if (buf.readUInt32LE(off) !== 0x02014b50) throw new Error('Central dir corrupto');\n    const method = buf.readUInt16LE(off + 10);\n    const dosTime = buf.readUInt16LE(off + 12), dosDate = buf.readUInt16LE(off + 14);\n    const csize = buf.readUInt32LE(off + 20), usize = buf.readUInt32LE(off + 24);\n    const nlen = buf.readUInt16LE(off + 28), elen = buf.readUInt16LE(off + 30), clen = buf.readUInt16LE(off + 32);\n    const lho = buf.readUInt32LE(off + 42);\n    const nameBuf = buf.slice(off + 46, off + 46 + nlen);\n    // local header → inicio real de datos\n    const lnlen = buf.readUInt16LE(lho + 26), lelen = buf.readUInt16LE(lho + 28);\n    const dataStart = lho + 30 + lnlen + lelen;\n    const raw = buf.slice(dataStart, dataStart + csize);\n    entries.push({ nameBuf, name: nameBuf.toString('utf8'), method, dosTime, dosDate, raw, usize });\n    off += 46 + nlen + elen + clen;\n  }\n  return entries;\n}\nfunction entryData(e) {\n  if (e.method === 0) return e.raw;\n  if (e.method === 8) return zlib.inflateRawSync(e.raw);\n  throw new Error('Método de compresión no soportado: ' + e.method);\n}\n\n// ---------- ZIP writer ----------\nfunction zipWrite(entries) {\n  const parts = [], central = [];\n  let offset = 0;\n  for (const e of entries) {\n    const data = e.newData !== undefined ? e.newData : entryData(e);\n    const comp = zlib.deflateRawSync(data, { level: 6 });\n    const useComp = comp.length < data.length;\n    const payload = useComp ? comp : data;\n    const method = useComp ? 8 : 0;\n    const crc = crc32(data);\n    const lh = Buffer.alloc(30);\n    lh.writeUInt32LE(0x04034b50, 0); lh.writeUInt16LE(20, 4); lh.writeUInt16LE(0x0800, 6);\n    lh.writeUInt16LE(method, 8); lh.writeUInt16LE(e.dosTime || 0, 10); lh.writeUInt16LE(e.dosDate || 0x5ACC, 12);\n    lh.writeUInt32LE(crc, 14); lh.writeUInt32LE(payload.length, 18); lh.writeUInt32LE(data.length, 22);\n    lh.writeUInt16LE(e.nameBuf.length, 26); lh.writeUInt16LE(0, 28);\n    parts.push(lh, e.nameBuf, payload);\n    const ch = Buffer.alloc(46);\n    ch.writeUInt32LE(0x02014b50, 0); ch.writeUInt16LE(20, 4); ch.writeUInt16LE(20, 6); ch.writeUInt16LE(0x0800, 8);\n    ch.writeUInt16LE(method, 10); ch.writeUInt16LE(e.dosTime || 0, 12); ch.writeUInt16LE(e.dosDate || 0x5ACC, 14);\n    ch.writeUInt32LE(crc, 16); ch.writeUInt32LE(payload.length, 20); ch.writeUInt32LE(data.length, 24);\n    ch.writeUInt16LE(e.nameBuf.length, 28);\n    ch.writeUInt32LE(offset, 42);\n    central.push(Buffer.concat([ch, e.nameBuf]));\n    offset += 30 + e.nameBuf.length + payload.length;\n  }\n  const cd = Buffer.concat(central);\n  const eocd = Buffer.alloc(22);\n  eocd.writeUInt32LE(0x06054b50, 0);\n  eocd.writeUInt16LE(entries.length, 8); eocd.writeUInt16LE(entries.length, 10);\n  eocd.writeUInt32LE(cd.length, 12); eocd.writeUInt32LE(offset, 16);\n  return Buffer.concat([...parts, cd, eocd]);\n}\n\n// ---------- Edición de celdas en sheet XML ----------\nconst esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\"/g, '&quot;');\nconst colToNum = c => { let n = 0; for (const ch of c) n = n * 26 + (ch.charCodeAt(0) - 64); return n; };\n\nfunction buildCell(ref, sAttr, value, type) {\n  const s = sAttr ? ` s=\"${sAttr}\"` : '';\n  if (type === 's') return `<c r=\"${ref}\"${s} t=\"inlineStr\"><is><t xml:space=\"preserve\">${esc(value)}</t></is></c>`;\n  return `<c r=\"${ref}\"${s}><v>${value}</v></c>`; // 'n' y fechas (serial)\n}\n\nfunction setCell(xml, ref, value, type) {\n  const rxCell = new RegExp(`<c r=\"${ref}\"([^>]*?)(?:/>|>[\\\\s\\\\S]*?</c>)`);\n  const m = xml.match(rxCell);\n  if (m) {\n    const sM = m[1].match(/s=\"(\\d+)\"/);\n    return xml.replace(rxCell, buildCell(ref, sM ? sM[1] : '', value, type));\n  }\n  // celda no existe: insertarla en su fila, en orden de columna\n  const row = ref.match(/\\d+$/)[0];\n  const col = ref.match(/^[A-Z]+/)[0];\n  const rxRow = new RegExp(`(<row r=\"${row}\"[^>]*>)([\\\\s\\\\S]*?)(</row>)`);\n  const rm = xml.match(rxRow);\n  if (!rm) throw new Error(`Fila ${row} no existe en la hoja Datos — revisar versión del maestro`);\n  const cellXml = buildCell(ref, '', value, type);\n  const cells = [...rm[2].matchAll(/<c r=\"([A-Z]+)\\d+\"[^>]*?(?:\\/>|>[\\s\\S]*?<\\/c>)/g)];\n  let inserted = false, body = rm[2];\n  for (const cm of cells) {\n    if (colToNum(cm[1]) > colToNum(col)) {\n      body = body.replace(cm[0], cellXml + cm[0]);\n      inserted = true;\n      break;\n    }\n  }\n  if (!inserted) body += cellXml;\n  return xml.replace(rxRow, rm[1] + body + rm[3]);\n}\n\nfunction excelSerial(d) { // Date → serial 1900\n  return (d.getTime() - Date.UTC(1899, 11, 30)) / 86400000;\n}\n\n// ---------- Llenado del maestro ----------\n// r = fila del reporte (campos del cruce), masterBuf = Buffer del .xlsm\nfunction fillMaster(masterBuf, r) {\n  const entries = zipRead(masterBuf);\n  // localizar la hoja \"Datos\": workbook.xml → rId → workbook.xml.rels → target\n  const wbE = entries.find(e => e.name === 'xl/workbook.xml');\n  const relE = entries.find(e => e.name === 'xl/_rels/workbook.xml.rels');\n  let wbXml = entryData(wbE).toString('utf8');\n  const relXml = entryData(relE).toString('utf8');\n  const sheetM = wbXml.match(/<sheet[^>]*name=\"Datos\"[^>]*r:id=\"(rId\\d+)\"/) || wbXml.match(/<sheet[^>]*r:id=\"(rId\\d+)\"[^>]*name=\"Datos\"/);\n  if (!sheetM) throw new Error('No se encontró la hoja \"Datos\" en el maestro');\n  const relM = relXml.match(new RegExp(`<Relationship[^>]*Id=\"${sheetM[1]}\"[^>]*Target=\"([^\"]+)\"`)) || relXml.match(new RegExp(`<Relationship[^>]*Target=\"([^\"]+)\"[^>]*Id=\"${sheetM[1]}\"`));\n  const target = relM[1].replace(/^\\//, '').replace(/^(?!xl\\/)/, 'xl/');\n  const shE = entries.find(e => e.name === target || e.name === 'xl/' + relM[1]);\n  if (!shE) throw new Error('No se encontró el archivo de la hoja Datos: ' + target);\n  let xml = entryData(shE).toString('utf8');\n\n  const fPago = r['FECHA PAGO (Datos C106)'] ? new Date(r['FECHA PAGO (Datos C106)'] + 'T00:00:00Z') : null;\n  const fFact = r['FECHA FACTURA (Datos C110)'] ? new Date(r['FECHA FACTURA (Datos C110)'] + 'T00:00:00Z') : null;\n  const esPF = r['FÍSICA(1)/MORAL(2) (Datos B57)'] === 1;\n  const proveedor = r['PROVEEDOR (SAT)'] || r['BENEFICIARIO (póliza)'] || '';\n\n  const sets = [\n    ['C44', r['CONCEPTO (Datos C44)'] || '', 's'],\n    ['B62', r['IMPORTE (Datos B62)'] || 0, 'n'],\n    ['B63', r['IVA (Datos B63)'] || 0, 'n'],\n    ['B65', r['ISR RET (Datos C65)'] || 0, 'n'],\n    ['B53', esPF ? proveedor : ' ', 's'],\n    ['B55', esPF ? ' ' : proveedor, 's'],\n    ['B57', esPF ? 1 : 2, 'n'],\n    ['B72', r['RFC (Datos B72)'] || '', 's'],\n    ['C38', r['NETO (Datos B66)'] || 0, 'n'],\n    ['C109', r['SERIE-FOLIO'] || '', 's'],\n    ['C111', r['UUID (Datos C111)'] || '', 's'],\n    ['C113', r['NETO (Datos B66)'] || 0, 'n'],\n    ['C114', r['REFERENCIA PAGO (Datos C114)'] || '', 's'],\n  ];\n  if (r['NECESIDAD (Datos C45)']) sets.push(['C45', r['NECESIDAD (Datos C45)'], 's']);\n  if (r['JUSTIFICACION (Datos C46)']) sets.push(['C46', r['JUSTIFICACION (Datos C46)'], 's']);\n  if (fPago) sets.push(['C106', excelSerial(fPago), 'n']);\n  if (fFact) sets.push(['C110', excelSerial(fFact), 'n']);\n\n  for (const [ref, val, type] of sets) xml = setCell(xml, ref, val, type);\n  shE.newData = Buffer.from(xml, 'utf8');\n\n  // forzar recálculo completo al abrir (las ~40 hojas dependen de Datos)\n  if (/<calcPr[^>]*\\/>/.test(wbXml)) {\n    if (!/fullCalcOnLoad/.test(wbXml)) wbXml = wbXml.replace(/<calcPr([^>]*)\\/>/, '<calcPr$1 fullCalcOnLoad=\"1\"/>');\n  } else if (!/<calcPr/.test(wbXml)) {\n    wbXml = wbXml.replace('</workbook>', '<calcPr calcId=\"0\" fullCalcOnLoad=\"1\"/></workbook>');\n  }\n  wbE.newData = Buffer.from(wbXml, 'utf8');\n\n  return zipWrite(entries);\n}\n\n// ---------- ZIP de salida (lote) ----------\nfunction makeZip(files) { // files: [{name, data(Buffer)}]\n  const entries = files.map(f => ({ nameBuf: Buffer.from(f.name, 'utf8'), method: 8, dosTime: 0, dosDate: 0x5ACC, raw: null, newData: f.data }));\n  return zipWrite(entries);\n}\n\n\n\n\n// ===== GLUE n8n v2: cruce + llenado del maestro =====\nconst items = $input.all();\nconst polizaTexts = items\n  .filter(i => typeof i.json.text === 'string')\n  .map(i => ({ text: i.json.text, fileName: (i.binary && i.binary.data && i.binary.data.fileName) || '' }));\nconst masterItem = items.find(i => i.json.kind === 'xlsm' && i.binary && i.binary.data);\nconst satRows = items.filter(i => typeof i.json.text !== 'string' && i.json.kind !== 'xlsm').map(i => i.json);\nif (!polizaTexts.length) throw new Error('No se recibieron PDFs de pólizas');\nif (!satRows.length) throw new Error('No se recibió el export del SAT (.xlsx)');\nif (!masterItem) throw new Error('No se recibió el maestro .xlsm');\nlet masterBuf;\nif (masterItem.binary.data.data) masterBuf = Buffer.from(masterItem.binary.data.data, 'base64');\nelse masterBuf = await this.helpers.getBinaryDataBuffer(items.indexOf(masterItem), 'data');\n\nconst { rows, sinPoliza } = buildReport(satRows, polizaTexts);\nconst conCfdi = rows.filter(r => r['UUID (Datos C111)']);\nif (!conCfdi.length) throw new Error('Ninguna póliza cruzó con un CFDI del export');\n\n// ---- Verificación 69-B (lista pública SAT, fail-soft) ----\nlet lista69b = null, err69b = null;\nif (CONFIG.sat69b.activa) {\n  try {\n    const csv = await this.helpers.httpRequest({ method: 'GET', url: CONFIG.sat69b.url, timeout: 60000 });\n    lista69b = new Map();\n    for (const line of String(csv).split(/\\r?\\n/)) {\n      const m = line.match(/\\b([A-Z\\u00d1&]{3,4}\\d{6}[A-Z0-9]{3})\\b/);\n      if (!m) continue;\n      const sit = (line.match(/Definitivo|Presunto|Desvirtuado|Sentencia\\s*Favorable/i) || ['En lista'])[0];\n      lista69b.set(m[1].toUpperCase(), sit);\n    }\n    if (!lista69b.size) { lista69b = null; err69b = 'CSV sin RFCs reconocibles'; }\n  } catch (e) { err69b = (e.message || '').slice(0, 120); }\n}\nconst addAlerta = (r, msg) => { r['ALERTAS'] = (!r['ALERTAS'] || r['ALERTAS'] === 'OK') ? msg : r['ALERTAS'] + ' \\u2022 ' + msg; };\nfor (const r of conCfdi) {\n  const rfc = r['RFC (Datos B72)'];\n  if (lista69b && rfc) {\n    const sit = lista69b.get(rfc);\n    if (sit && /Definitivo|Presunto|En lista/i.test(sit)) addAlerta(r, `RFC EN LISTA 69-B DEL SAT (${sit}) \\u2014 NO CONTRATAR/NO PAGAR`);\n    else if (sit) addAlerta(r, `RFC apareci\\u00f3 en lista 69-B con situaci\\u00f3n: ${sit} \\u2014 documentar`);\n  } else if (err69b) addAlerta(r, '69-B no verificado (' + err69b + ')');\n}\n\n// ---- Necesidad y justificaci\\u00f3n con IA (DeepSeek, fail-soft) ----\nlet errIA = null;\nif (CONFIG.ia.activa && CONFIG.ia.apiKey) {\n  try {\n    const lote = conCfdi.map((r, i) => ({ id: i, concepto: String(r['CONCEPTO (Datos C44)'] || '').slice(0, 400), importe: r['IMPORTE (Datos B62)'] }));\n    const prompt = 'Eres asesor de un municipio peque\\u00f1o de Puebla, M\\u00e9xico. Para cada compra del JSON genera dos textos formales en espa\\u00f1ol para el expediente de adjudicaci\\u00f3n directa: \"necesidad\" (1-2 frases concretas sobre la necesidad de contratar el bien o servicio para la operaci\\u00f3n municipal) y \"justificacion\" (2-3 frases sobre la importancia del gasto, destacando el beneficio a la poblaci\\u00f3n o a la operaci\\u00f3n administrativa; sin inventar cifras ni datos). Responde SOLO un JSON: {\"items\":[{\"id\":n,\"necesidad\":\"...\",\"justificacion\":\"...\"}]}. Compras: ' + JSON.stringify(lote);\n    const resp = await this.helpers.httpRequest({ method: 'POST', url: CONFIG.ia.url, timeout: 90000,\n      headers: { Authorization: 'Bearer ' + CONFIG.ia.apiKey, 'Content-Type': 'application/json' },\n      body: { model: CONFIG.ia.model, messages: [{ role: 'user', content: prompt }], response_format: { type: 'json_object' }, temperature: 0.4 },\n      json: true });\n    const content = typeof resp === 'string' ? JSON.parse(resp).choices[0].message.content : resp.choices[0].message.content;\n    const parsed = JSON.parse(content);\n    for (const it of (parsed.items || [])) {\n      const r = conCfdi[it.id];\n      if (!r) continue;\n      r['NECESIDAD (Datos C45)'] = it.necesidad || '';\n      r['JUSTIFICACION (Datos C46)'] = it.justificacion || '';\n    }\n  } catch (e) { errIA = (e.message || '').slice(0, 150); }\n}\nif (errIA) for (const r of conCfdi) addAlerta(r, 'IA no disponible: redactar C45/C46 a mano (' + errIA + ')');\n\nconst files = [];\nfor (const r of conCfdi) {\n  const nombre = `EXPEDIENTE_${(r['PÓLIZA'] || 'SIN_POLIZA')}_${r['UUID (Datos C111)'].slice(0, 8)}.xlsm`;\n  files.push({ name: nombre, data: fillMaster(masterBuf, r) });\n}\nconst alertasTxt = [\n  `CRUCE CFDI <-> POLIZAS - ${new Date().toISOString().slice(0,10)}`,\n  `${polizaTexts.length} pólizas | ${conCfdi.length} expedientes generados | ${sinPoliza.length} CFDIs sin póliza en el lote`,\n  '',\n  ...rows.map(r => `${r['PÓLIZA'] || r['ARCHIVO'] || '?'}: ${r['ALERTAS'] || ''}`)\n].join('\\n');\nfiles.push({ name: 'ALERTAS.txt', data: Buffer.from(alertasTxt, 'utf8') });\nconst zipOut = makeZip(files);\nreturn [{ json: { expedientes: conCfdi.length }, binary: { data: { data: zipOut.toString('base64'), fileName: 'expedientes_llenados.zip', mimeType: 'application/zip' } } }];\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1280,
+        0
+      ],
+      "id": "321f58f2-60eb-48dc-a4f2-130de4b4f75c",
+      "name": "Cruce y llenado del maestro"
+    },
+    {
+      "parameters": {
+        "operation": "completion",
+        "respondWith": "returnBinary",
+        "inputDataFieldName": "data",
+        "completionTitle": "Expedientes generados",
+        "completionMessage": "La descarga del ZIP inicia automáticamente."
+      },
+      "type": "n8n-nodes-base.form",
+      "typeVersion": 1,
+      "position": [
+        1500,
+        0
+      ],
+      "id": "2a27ce4e-7a71-47e1-8e22-354c456e6460",
+      "name": "Entregar ZIP",
+      "webhookId": "12bd10dc-2884-4588-aca4-919351908cb2"
+    },
+    {
+      "parameters": {
+        "content": "## v3 = v2 + IA + 69-B\\nC45/C46 se generan con DeepSeek (API key en CONFIG.ia del nodo Code — ROTARLA si se comparte el flujo).\\n69-B: descarga la lista pública del SAT en cada corrida (fail-soft).\\nRequiere NODE_FUNCTION_ALLOW_BUILTIN=zlib.",
+        "height": 300,
+        "width": 340,
+        "color": 4
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1240,
+        -380
+      ],
+      "id": "8c52bc15-949b-4d0a-9abc-565f43f7e3cd",
+      "name": "Nota v3"
+    }
+  ],
+  "connections": {
+    "Formulario de carga": {
+      "main": [
+        [
+          {
+            "node": "Separar archivos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Separar archivos": {
+      "main": [
+        [
+          {
+            "node": "¿Es PDF?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "¿Es PDF?": {
+      "main": [
+        [
+          {
+            "node": "Texto de pólizas (PDF)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "¿Es maestro XLSM?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "¿Es maestro XLSM?": {
+      "main": [
+        [
+          {
+            "node": "Unir ramas",
+            "type": "main",
+            "index": 2
+          }
+        ],
+        [
+          {
+            "node": "Filas del SAT (XLSX)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Texto de pólizas (PDF)": {
+      "main": [
+        [
+          {
+            "node": "Unir ramas",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filas del SAT (XLSX)": {
+      "main": [
+        [
+          {
+            "node": "Unir ramas",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Unir ramas": {
+      "main": [
+        [
+          {
+            "node": "Cruce y llenado del maestro",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Cruce y llenado del maestro": {
+      "main": [
+        [
+          {
+            "node": "Entregar ZIP",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {}
+}

@@ -1,0 +1,286 @@
+{
+  "name": "Cruce CFDI ↔ Pólizas — Expediente ADJ 2026",
+  "nodes": [
+    {
+      "parameters": {
+        "formTitle": "Cruce CFDI ↔ Pólizas (Expediente de Adjudicación)",
+        "formDescription": "Sube en una sola carga: el export de CFDIs del SAT (.xlsx) y las pólizas de egreso del mes (.pdf). Recibirás el reporte con los campos de la hoja Datos y las alertas.",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "Archivos",
+              "fieldType": "file",
+              "multipleFiles": true,
+              "acceptFileTypes": ".pdf,.xlsx",
+              "requiredField": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.2,
+      "position": [
+        0,
+        0
+      ],
+      "id": "f9645eea-b2e0-4e97-8869-0e8d0b154f6d",
+      "name": "Formulario de carga",
+      "webhookId": "92de0de1-f857-4451-98c0-e9f0c27d57b1"
+    },
+    {
+      "parameters": {
+        "jsCode": "const out = [];\nfor (const item of $input.all()) {\n  for (const [key, bin] of Object.entries(item.binary || {})) {\n    const name = ((bin.fileName || key) + '').toLowerCase();\n    const kind = name.endsWith('.pdf') ? 'pdf' : (name.endsWith('.xlsx') || name.endsWith('.xls')) ? 'xlsx' : 'otro';\n    if (kind === 'otro') continue;\n    out.push({ json: { fileName: bin.fileName || key, kind }, binary: { data: bin } });\n  }\n}\nif (!out.length) throw new Error('No se detectaron archivos .pdf o .xlsx');\nreturn out;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "id": "16953546-ba10-4096-b012-cc24820dd595",
+      "name": "Separar archivos"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "104554da-e044-4a42-90d6-035a49d48113",
+              "leftValue": "={{ $json.kind }}",
+              "rightValue": "pdf",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        440,
+        0
+      ],
+      "id": "101635bf-bbaf-4051-bf76-423cc76538c6",
+      "name": "¿Es PDF?"
+    },
+    {
+      "parameters": {
+        "operation": "pdf",
+        "binaryPropertyName": "data",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1,
+      "position": [
+        660,
+        -120
+      ],
+      "id": "850e244d-cf9d-4e32-8368-e634a4d90126",
+      "name": "Texto de pólizas (PDF)"
+    },
+    {
+      "parameters": {
+        "operation": "xlsx",
+        "binaryPropertyName": "data",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1,
+      "position": [
+        660,
+        120
+      ],
+      "id": "b6550b9d-00e1-40be-ba4f-e1c34fa6ddc4",
+      "name": "Filas del SAT (XLSX)"
+    },
+    {
+      "parameters": {
+        "jsCode": "// ============================================================\n// NÚCLEO DEL FLUJO: cruce póliza ↔ CFDI (SAT) + validadores\n// Este mismo código va dentro del nodo Code de n8n.\n// ============================================================\n\n// --- CONFIGURACIÓN PARAMETRIZADA (Apartado H, Ley de Egresos Puebla 2026, SIN IVA) ---\nconst CONFIG = {\n  ejercicio: 2026,\n  umbrales: {\n    adjDirecta: 49088.28,\n    inv3DepEnt: 261804.13,\n    inv3SecAdmon: 1199935.56,\n    concursoInvitacion: 2727126.30,\n  },\n  diasMaxPago: 45,\n};\n\nconst MESES = { ENE:0, FEB:1, MAR:2, ABR:3, MAY:4, JUN:5, JUL:6, AGO:7, SEP:8, OCT:9, NOV:10, DIC:11 };\nconst RX_UUID = /[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}/g;\n\nfunction parseFechaPoliza(txt) {\n  const m = txt.match(/Fecha:\\s*(\\d{1,2})\\s+([A-ZÁ-Ú]{3})\\.?\\s+(\\d{4})/i);\n  if (!m) return null;\n  const mes = MESES[m[2].toUpperCase().replace('É','E')];\n  if (mes === undefined) return null;\n  return new Date(Date.UTC(+m[3], mes, +m[1]));\n}\n\nfunction parseFechaSAT(v) {\n  if (v == null || v === '') return null;\n  if (typeof v === 'number') return new Date(Date.UTC(1899, 11, 30) + 0 ? 0 : 0); // no usado; serial abajo\n  const d = new Date(String(v).replace(' ', 'T'));\n  return isNaN(d) ? null : d;\n}\n\nfunction excelSerialToDate(n) {\n  return new Date(Math.round((n - 25569) * 86400 * 1000));\n}\n\nfunction toDate(v) {\n  if (v == null || v === '') return null;\n  if (typeof v === 'number') return excelSerialToDate(v);\n  const d = new Date(String(v).replace(' ', 'T'));\n  return isNaN(d) ? null : d;\n}\n\nfunction num(v) {\n  if (v == null || v === '') return 0;\n  const n = parseFloat(String(v).replace(/[$,\\s]/g, ''));\n  return isNaN(n) ? 0 : n;\n}\n\nfunction parsePoliza(text, fileName) {\n  const get = (rx) => { const m = text.match(rx); return m ? m[1].trim() : ''; };\n  return {\n    archivo: fileName || '',\n    poliza: get(/P[ÓO]?[óo]?liza No\\.?\\s*:\\s*(\\S+)/i),\n    fecha: parseFechaPoliza(text),\n    requisicion: get(/Requisici[óo]n No\\.?\\s*:\\s*(\\S+)/i),\n    beneficiario: get(/Nombre:\\s*([^\\n]+)/),\n    referencia: get(/Cheque o Clave:\\s*([^\\n]+)/i),\n    fuenteFin: get(/Fuente financ\\.?\\s*:\\s*([^\\n]+)/i),\n    uuids: [...new Set((text.match(RX_UUID) || []).map(u => u.toUpperCase()))],\n  };\n}\n\nfunction modalidad(subtotal, u) {\n  if (subtotal <= u.adjDirecta) return { n: 4, t: 'Adjudicación directa' };\n  if (subtotal <= u.inv3DepEnt) return { n: 3, t: 'Invitación a cuando menos tres' };\n  if (subtotal <= u.concursoInvitacion) return { n: 2, t: 'Concurso por invitación' };\n  return { n: 1, t: 'Licitación pública' };\n}\n\nfunction normKeys(row) {\n  // tolera variantes de encabezado entre exports SAT (FEBRERO trae 'Periodo','Version' extra)\n  const map = {};\n  for (const [k, v] of Object.entries(row)) map[k.trim().toLowerCase()] = v;\n  const g = (...names) => { for (const n of names) { if (map[n] !== undefined) return map[n]; } return undefined; };\n  return {\n    uuid: String(g('uuid') || '').toUpperCase().trim(),\n    fechaEmision: toDate(g('fecha emision', 'fecha emisión')),\n    rfcEmisor: String(g('rfc emisor') || '').trim().toUpperCase(),\n    razonEmisor: String(g('razon emisor', 'razón emisor') || '').trim(),\n    conceptos: String(g('conceptos') || '').trim(),\n    subTotal: num(g('subtotal', 'sub total')),\n    descuento: num(g('descuento')),\n    iva: num(g('iva trasladado')),\n    ivaRet: num(g('iva retenido')),\n    isrRet: num(g('isr retenido')),\n    total: num(g('total')),\n    estado: String(g('estado') || '').trim(),\n    formaPago: String(g('forma pago') || '').trim(),\n    metodoPago: String(g('metodo pago', 'método pago') || '').trim(),\n  };\n}\n\nfunction buildReport(satRowsRaw, polizaTexts, config) {\n  const cfg = config || CONFIG;\n  const sat = satRowsRaw.map(normKeys).filter(r => r.uuid);\n  const byUuid = new Map(sat.map(r => [r.uuid, r]));\n\n  // suma mensual por RFC para heurística de fraccionamiento (Art. 16: monto global por adjudicación)\n  const sumByRfc = new Map();\n  for (const r of sat) {\n    const base = r.subTotal - r.descuento;\n    sumByRfc.set(r.rfcEmisor, (sumByRfc.get(r.rfcEmisor) || 0) + base);\n  }\n\n  const polizas = polizaTexts.map(p => parsePoliza(p.text, p.fileName));\n  const rows = [];\n  const uuidsConPoliza = new Set();\n  const polizasPorUuid = new Map();\n  for (const p of polizas) for (const u of p.uuids)\n    polizasPorUuid.set(u, (polizasPorUuid.get(u) || 0) + 1);\n\n  for (const p of polizas) {\n    if (!p.uuids.length) {\n      rows.push({ 'PÓLIZA': p.poliza, 'ARCHIVO': p.archivo, 'ALERTAS': 'Póliza sin UUID detectable — revisar PDF' });\n      continue;\n    }\n    for (const uuid of p.uuids) {\n      const f = byUuid.get(uuid);\n      const alertas = [];\n      if (!f) {\n        rows.push({ 'PÓLIZA': p.poliza, 'ARCHIVO': p.archivo, 'UUID': uuid, 'BENEFICIARIO': p.beneficiario,\n          'FECHA PAGO': p.fecha ? p.fecha.toISOString().slice(0,10) : '',\n          'ALERTAS': 'UUID de la póliza NO está en el export del SAT — falta factura o export incompleto' });\n        continue;\n      }\n      uuidsConPoliza.add(uuid);\n      const base = f.subTotal - f.descuento;\n      const mod = modalidad(base, cfg.umbrales);\n\n      if (/cancel/i.test(f.estado)) alertas.push('CFDI CANCELADO ante el SAT');\n      if (p.fecha && f.fechaEmision) {\n        const dias = Math.round((p.fecha - f.fechaEmision) / 86400000);\n        if (dias < 0) alertas.push(`Pago ${-dias} día(s) ANTES de la emisión de la factura`);\n        else if (dias > cfg.diasMaxPago) alertas.push(`Pago a ${dias} días de la factura (máx ${cfg.diasMaxPago})`);\n      }\n      if (mod.n !== 4) alertas.push(`Monto excede adjudicación directa → ${mod.t}`);\n      const sumRfc = sumByRfc.get(f.rfcEmisor) || 0;\n      if (base <= cfg.umbrales.adjDirecta && sumRfc > cfg.umbrales.adjDirecta)\n        alertas.push(`Posible FRACCIONAMIENTO: suma mensual del proveedor $${sumRfc.toFixed(2)} > umbral AD`);\n      if (Math.abs((base + f.iva - f.isrRet - f.ivaRet) - f.total) > 0.05)\n        alertas.push('Aritmética del CFDI no cuadra (subtotal+IVA−retenciones ≠ total)');\n      if (f.metodoPago.startsWith('PPD') ) alertas.push('Método PPD: verificar complemento de pago');\n      if ((polizasPorUuid.get(uuid) || 0) > 1) alertas.push(`UUID referenciado en ${polizasPorUuid.get(uuid)} pólizas — verificar pago duplicado o parcialidades`);\n\n      rows.push({\n        'PÓLIZA': p.poliza,\n        'FECHA PAGO (Datos C106)': p.fecha ? p.fecha.toISOString().slice(0,10) : '',\n        'BENEFICIARIO (póliza)': p.beneficiario,\n        'PROVEEDOR (SAT)': f.razonEmisor,\n        'RFC (Datos B72)': f.rfcEmisor,\n        'FÍSICA(1)/MORAL(2) (Datos B57)': f.rfcEmisor.length === 13 ? 1 : 2,\n        'UUID (Datos C111)': uuid,\n        'FECHA FACTURA (Datos C110)': f.fechaEmision ? f.fechaEmision.toISOString().slice(0,10) : '',\n        'CONCEPTO (Datos C44)': f.conceptos,\n        'IMPORTE (Datos B62)': +base.toFixed(2),\n        'IVA (Datos B63)': +f.iva.toFixed(2),\n        'ISR RET (Datos C65)': +f.isrRet.toFixed(2),\n        'NETO (Datos B66)': +f.total.toFixed(2),\n        'REFERENCIA PAGO (Datos C114)': p.referencia,\n        'FUENTE FINANCIAMIENTO': p.fuenteFin,\n        'REQUISICIÓN': p.requisicion,\n        'MODALIDAD SUGERIDA (Datos C43)': `${mod.n} - ${mod.t}`,\n        'REQUIERE ANEXO 1': (f.isrRet > 0 || f.conceptos.split('|').length > 2) ? 'SÍ' : 'NO',\n        'ALERTAS': alertas.join(' • ') || 'OK',\n      });\n    }\n  }\n\n  // CFDIs del export sin póliza (recibidos pero sin pago registrado en el lote)\n  const sinPoliza = sat.filter(r => !uuidsConPoliza.has(r.uuid));\n  return { rows, sinPoliza, polizas };\n}\n\n\n\n// ===== GLUE n8n =====\nconst items = $input.all();\nconst polizaTexts = items\n  .filter(i => typeof i.json.text === 'string')\n  .map(i => ({ text: i.json.text, fileName: (i.binary && i.binary.data && i.binary.data.fileName) || '' }));\nconst satRows = items.filter(i => typeof i.json.text !== 'string').map(i => i.json);\nif (!polizaTexts.length) throw new Error('No se recibieron PDFs de pólizas');\nif (!satRows.length) throw new Error('No se recibió el export del SAT (.xlsx)');\nconst { rows, sinPoliza } = buildReport(satRows, polizaTexts);\nrows.push({ 'PÓLIZA': '— RESUMEN —', 'ALERTAS': `${polizaTexts.length} pólizas procesadas • ${sinPoliza.length} CFDIs del export sin póliza en este lote` });\nreturn rows.map(r => ({ json: r }));\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        900,
+        0
+      ],
+      "id": "7d8dcea1-401f-4c31-a4c5-7ce83d787c5c",
+      "name": "Cruce y validadores"
+    },
+    {
+      "parameters": {
+        "operation": "xlsx",
+        "options": {
+          "fileName": "reporte_cruce_adjudicaciones.xlsx"
+        }
+      },
+      "type": "n8n-nodes-base.convertToFile",
+      "typeVersion": 1.1,
+      "position": [
+        1120,
+        0
+      ],
+      "id": "aac032e9-1a96-449b-8d23-ea8ab2f0add6",
+      "name": "Generar reporte XLSX"
+    },
+    {
+      "parameters": {
+        "operation": "completion",
+        "respondWith": "returnBinary",
+        "inputDataFieldName": "data",
+        "completionTitle": "Reporte generado",
+        "completionMessage": "La descarga del reporte inicia automáticamente."
+      },
+      "type": "n8n-nodes-base.form",
+      "typeVersion": 1,
+      "position": [
+        1340,
+        0
+      ],
+      "id": "e9e2f14a-ad84-4d33-8e59-baa79cecfcee",
+      "name": "Entregar descarga",
+      "webhookId": "4241db36-af9b-4fbf-8e40-f24d4c4bbc95"
+    },
+    {
+      "parameters": {
+        "content": "## Configuración anual\\nLos umbrales 2026 (Apartado H, SIN IVA) están en CONFIG dentro del nodo **Cruce y validadores**.\\nActualizarlos cada ejercicio con la nueva Ley de Egresos.\\n\\nUmbrales vigentes:\\n- Adj. Directa ≤ $49,088.28\\n- Inv. a 3 ≤ $261,804.13\\n- Concurso ≤ $2,727,126.30",
+        "height": 240,
+        "width": 320,
+        "color": 5
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        880,
+        -320
+      ],
+      "id": "f06991ae-360c-4c2f-872a-fc92e8a9f522",
+      "name": "Nota config"
+    },
+    {
+      "parameters": {
+        "mode": "append",
+        "numberInputs": 2
+      },
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        780,
+        0
+      ],
+      "id": "2957af32-a258-4c5c-9ad1-9f2c1f8d4470",
+      "name": "Unir ramas"
+    }
+  ],
+  "connections": {
+    "Formulario de carga": {
+      "main": [
+        [
+          {
+            "node": "Separar archivos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Separar archivos": {
+      "main": [
+        [
+          {
+            "node": "¿Es PDF?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "¿Es PDF?": {
+      "main": [
+        [
+          {
+            "node": "Texto de pólizas (PDF)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Filas del SAT (XLSX)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Texto de pólizas (PDF)": {
+      "main": [
+        [
+          {
+            "node": "Unir ramas",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filas del SAT (XLSX)": {
+      "main": [
+        [
+          {
+            "node": "Unir ramas",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Cruce y validadores": {
+      "main": [
+        [
+          {
+            "node": "Generar reporte XLSX",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generar reporte XLSX": {
+      "main": [
+        [
+          {
+            "node": "Entregar descarga",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Unir ramas": {
+      "main": [
+        [
+          {
+            "node": "Cruce y validadores",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {}
+}
